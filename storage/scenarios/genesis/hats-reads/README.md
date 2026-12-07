@@ -33,6 +33,43 @@ uv run ibench-storage hats genesis/hats-reads --profile posix --client <label> -
   `pd.read_parquet("s3://...")` gets. Pick readers with `--variants lsdb,npd_direct,pa_arrow_native` to skip them.
 - S3 reads use one endpoint: `IBENCH_S3_ENDPOINT` must not list several.
 
+## Results
+
+Gaia DR3 from a NERSC Perlmutter node to `sdfdatas3` over the WAN, 2026-11-05/06. Records are in
+[`storage/results/`](../../../results/); the figures below come from
+[`plot_hats_reads.py`](../../../scripts/plot_hats_reads.py).
+
+192 partitions, same 4 columns (~5.9 GB):
+
+| access path | client | reader | wall time | Gbps |
+|---|---|---|---|---|
+| POSIX, `/sdf/data` | S3DF sdfiana033, warm cache | lsdb | 4.0 s | 11.8 |
+| POSIX, `/sdf/data` | S3DF sdfiana033, warm cache | pyarrow | 2.7 s | 17.5 |
+| S3 gateway, WAN | Perlmutter GPU node, 8 threads | lsdb | 16.7 s | 2.8 |
+| S3 gateway, WAN | Perlmutter GPU node, 8 threads | nested-pandas | 15.8 s | 3.0 |
+| S3 gateway, WAN | Perlmutter GPU node, 8 threads | pyarrow, native S3 client | 8.9 s | 5.3 |
+| S3 gateway, whole objects, no decode | Perlmutter GPU node | warp, 64 streams | | 49.4 |
+
+POSIX rows are from
+[lsdb_sdf_stress_benchmarks/04_lsdb_read_path](https://github.com/lincc-frameworks/notebooks_lf/tree/main/lsdb_sdf_stress_benchmarks/04_lsdb_read_path),
+with Gbps worked out from the same byte count. They differ from the S3 rows in node, network path and cache.
+
+![POSIX vs S3 vs raw GETs, 192 partitions](figures/4_posix_s3_raw_192.png)
+
+- Whole-object GETs from the same node run ~9x faster than the best column reader. The client read path is the
+  limit; the gateway and the network have room to spare.
+- lsdb and nested-pandas read through s3fs and top out near 3 Gbps. pyarrow's native S3 client is about 2x faster on
+  the same bytes.
+- Threads past 4 do not help any reader. The threads sit outside lsdb, one partition per thread, so this does not
+  measure how lsdb scales with its own Dask client.
+- Repeat runs at different times moved by up to about a third with load on the filesystem behind the gateway.
+
+![Throughput vs client threads, 64 partitions](figures/1_s3_threads_sweep.png)
+
+![Throughput vs partitions read](figures/2_s3_partitions.png)
+
+![Raw S3 GETs vs HATS readers](figures/3_s3_vs_raw.png)
+
 ## From Python
 
 The command line calls `ibench_storage.hats.run`, which can be used directly. It returns one record per reader,
